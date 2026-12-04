@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { KeyRound, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Cloud, KeyRound, Laptop, Plus, RefreshCw, Server, Trash2 } from 'lucide-react';
 import type {
   BitForgeClient,
   EnvironmentReport,
@@ -33,6 +33,7 @@ export function EnvironmentView({
   onRefreshSecrets,
 }: Props) {
   const [error, setError] = useState('');
+  const [localReport, setLocalReport] = useState<EnvironmentReport | null>(null);
 
   // Cloud SSH host registration state
   const [hostName, setHostName] = useState('');
@@ -46,6 +47,19 @@ export function EnvironmentView({
   const [secKind, setSecKind] = useState<SecretMetadata['kind']>('ssh_private_key');
   const [secLabel, setSecLabel] = useState('');
   const [secValue, setSecValue] = useState('');
+
+  const activeHost = hosts.find((h) => h.id === selectedHostId);
+  const isRemoteSelected = Boolean(activeHost && activeHost.kind === 'cloud_ssh');
+
+  // Always keep a reference probe of localhost when inspecting a remote cloud host
+  useEffect(() => {
+    if (!connected) return;
+    if (selectedHostId === 'localhost' && report) {
+      setLocalReport(report);
+      return;
+    }
+    void client.probeEnvironment('localhost').then(setLocalReport).catch(() => {});
+  }, [client, connected, selectedHostId, report]);
 
   const handleAddHost = async (e: FormEvent) => {
     e.preventDefault();
@@ -99,9 +113,28 @@ export function EnvironmentView({
     }
   };
 
+  const localProbeMap = new Map(
+    (localReport?.probes || []).map((p) => [p.id, p])
+  );
+
   return (
     <div className="stack-lg">
       {error ? <div className="alert danger">{error}</div> : null}
+
+      {/* Execution Topology Summary */}
+      <div className="spec-strip">
+        <span>
+          <Laptop size={13} style={{ verticalAlign: '-2px' }} />{' '}
+          <strong>Local Workstation (localhost):</strong> Config synthesis, Artifact storage, QEMU, UART Serial & USB Flashing
+        </span>
+        <span>
+          <Cloud size={13} style={{ verticalAlign: '-2px' }} />{' '}
+          <strong>Active Compile Host:</strong>{' '}
+          {isRemoteSelected
+            ? `${activeHost?.name} (${activeHost?.ssh_user || 'root'}@${activeHost?.address}) via SSH`
+            : 'localhost (local CPU)'}
+        </span>
+      </div>
 
       <div className="grid-2">
         {/* Host & Toolchain Probes */}
@@ -112,7 +145,7 @@ export function EnvironmentView({
                 <Server size={16} /> Build Host & Toolchain Probe
               </h2>
               <p className="muted">
-                Inspect cross-compilers, QEMU, Docker, and hardware flashers on the active build host.
+                Select which host runs <code>Start Build</code>. Localhost is never removed when adding cloud hosts.
               </p>
             </div>
             <button
@@ -128,7 +161,7 @@ export function EnvironmentView({
 
           <div className="row gap-sm mb">
             <label className="field grow">
-              <span>Active Build Host</span>
+              <span>Active Build Host (Where Compilation Runs)</span>
               <select
                 className="input"
                 value={selectedHostId}
@@ -136,7 +169,8 @@ export function EnvironmentView({
               >
                 {hosts.map((h) => (
                   <option key={h.id} value={h.id}>
-                    {h.name} ({h.kind === 'localhost' ? 'local' : h.address})
+                    [{h.kind === 'localhost' ? 'LOCALHOST' : 'CLOUD SSH'}] {h.name} (
+                    {h.kind === 'localhost' ? '127.0.0.1' : `${h.ssh_user || 'root'}@${h.address}`})
                   </option>
                 ))}
               </select>
@@ -146,11 +180,14 @@ export function EnvironmentView({
           {report ? (
             <>
               <div className="row gap-sm mb">
+                <span className="badge accent mono">
+                  Probed Target: {report.host_id} ({report.host_kind})
+                </span>
                 <span className={`badge ${report.reachable ? 'ok' : 'danger'}`}>
                   {report.reachable ? 'Host Reachable' : 'Unreachable'}
                 </span>
                 <span className={`badge ${report.container_ready ? 'ok' : 'warn'}`}>
-                  {report.container_ready ? 'Container Runtime Ready' : 'No Docker/Podman'}
+                  {report.container_ready ? 'Container Ready' : 'No Docker/Podman'}
                 </span>
               </div>
 
@@ -159,26 +196,35 @@ export function EnvironmentView({
                   <thead>
                     <tr>
                       <th>Tool</th>
-                      <th>Category</th>
-                      <th>Status</th>
+                      <th>{isRemoteSelected ? `Remote (${activeHost?.name})` : 'Localhost'}</th>
+                      {isRemoteSelected ? <th>Localhost (Fallback/Flash)</th> : null}
                       <th>Version / Path</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {report.probes.map((p) => (
-                      <tr key={p.id}>
-                        <td className="mono">{p.name}</td>
-                        <td className="muted">{p.category}</td>
-                        <td>
-                          <span className={`badge ${p.available ? 'ok' : 'muted'}`}>
-                            {p.available ? 'installed' : 'missing'}
-                          </span>
-                        </td>
-                        <td className="mono small muted">
-                          {p.available ? `${p.version || 'ok'} · ${p.location}` : 'not in PATH'}
-                        </td>
-                      </tr>
-                    ))}
+                    {report.probes.map((p) => {
+                      const localTool = localProbeMap.get(p.id);
+                      return (
+                        <tr key={p.id}>
+                          <td className="mono">{p.name}</td>
+                          <td>
+                            <span className={`badge ${p.available ? 'ok' : 'muted'}`}>
+                              {p.available ? 'installed' : 'missing'}
+                            </span>
+                          </td>
+                          {isRemoteSelected ? (
+                            <td>
+                              <span className={`badge ${localTool?.available ? 'ok' : 'muted'}`}>
+                                {localTool?.available ? 'installed' : 'missing'}
+                              </span>
+                            </td>
+                          ) : null}
+                          <td className="mono small muted">
+                            {p.available ? `${p.version || 'ok'} · ${p.location}` : 'not in PATH'}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -206,7 +252,7 @@ export function EnvironmentView({
                   <span>Host Label</span>
                   <input
                     className="input"
-                    placeholder="e.g. Threadripper Runner"
+                    placeholder="e.g. GCP Build VM"
                     value={hostName}
                     onChange={(e) => setHostName(e.target.value)}
                   />
